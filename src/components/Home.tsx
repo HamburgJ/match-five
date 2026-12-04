@@ -4,7 +4,8 @@ import { useSelector } from 'react-redux';
 import { RootState } from '../store/store';
 import FallingWords from './FallingWords';
 import WordTile from './WordTile';
-import { logMatchFiveCrossClick, logMatchFiveStart } from '../utils/analytics';
+import { logMatchFiveCrossClick, logMatchFiveStart, setMatchFiveLevelVia } from '../utils/analytics';
+import { firstMinuteArm } from '../utils/variant';
 import '../styles/Home.css';
 
 interface LevelCompletion {
@@ -14,6 +15,18 @@ interface LevelCompletion {
 const Home: React.FC = () => {
   const navigate = useNavigate();
   const levels = useSelector((state: RootState) => state.game.levels);
+  const levelProgress = useSelector((state: RootState) => state.game.levelProgress);
+
+  // match_five_first_minute `new`: the first level without a solution, read from the save (the
+  // same test Level Select uses). The control's findLastUnlockedLevel reads level_completion_*
+  // keys that nothing writes any more, so it always opens level 1.
+  const firstUnfinishedLevel = () => {
+    for (let i = 0; i < levels.length; i++) {
+      const levelId = `level_${i + 1}`;
+      if ((levelProgress[levelId]?.solutions?.length ?? 0) === 0) return levelId;
+    }
+    return `level_${Math.max(1, levels.length)}`;
+  };
 
   const findLastUnlockedLevel = () => {
     // Go through levels in reverse to find the last unlocked one
@@ -36,7 +49,8 @@ const Home: React.FC = () => {
   };
 
   const handlePlayClick = () => {
-    const lastUnlockedLevelId = findLastUnlockedLevel();
+    const lastUnlockedLevelId = firstMinuteArm() === 'new' ? firstUnfinishedLevel() : findLastUnlockedLevel();
+    setMatchFiveLevelVia('play');
     logMatchFiveStart('home', lastUnlockedLevelId);
     navigate(`/play/${lastUnlockedLevelId}`);
   };

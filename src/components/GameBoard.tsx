@@ -9,6 +9,15 @@ import { GAME_PROGRESS_KEY, DEVELOPER_MODE } from '../constants/storage';
 import TutorialOverlay from './TutorialOverlay';
 import '../styles/GameBoard.css';
 
+import WordTile from './WordTile';
+import { logMatchFiveFirstPlace, logMatchFiveLevelSolved, logMatchFiveLevelStart, logMatchFiveRetry, logMatchFiveShare, logMatchFiveStart, setMatchFiveLevelVia } from '../utils/analytics';
+import { firstMinuteArm } from '../utils/variant';
+import '../styles/FirstMinute.css';
+import { canWebShare, webShareText } from '../utils/webShare';
+import { announcePause, announceResume } from '../utils/nextUp';
+import { prefersReducedMotion } from '../utils/motion';
+import { fitStyle, useWebFontsMeasured, widestWordEm } from '../utils/fitText';
+
 // The word a drop carries, or null for anything that is not one of our tiles.
 // Text dragged in from the page or another tab (a selected word such as
 // "Fruit") arrives as plain text; JSON.parse threw on it, once per drop.
@@ -24,12 +33,6 @@ const readDroppedWord = (data: DataTransfer): Word | null => {
   }
   return null;
 };
-import WordTile from './WordTile';
-import { logMatchFiveLevelSolved, logMatchFiveRetry, logMatchFiveShare, logMatchFiveStart } from '../utils/analytics';
-import { canWebShare, webShareText } from '../utils/webShare';
-import { announcePause, announceResume } from '../utils/nextUp';
-import { prefersReducedMotion } from '../utils/motion';
-import { fitStyle, useWebFontsMeasured, widestWordEm } from '../utils/fitText';
 
 interface SectionWithId extends Section {
   id: string;
@@ -50,6 +53,17 @@ interface TutorialStep {
   position: 'bottom' | 'top' | 'left';
 }
 
+// match_five_first_minute `new` (utils/variant.ts): what the line on the board answers.
+type Coach =
+  | { kind: 'right' | 'wrong'; word: string; heading: string }
+  | { kind: 'rows' }
+  | null;
+
+const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const numberWord = (n: number) => NUMBER_WORDS[n] ?? String(n);
+// How long a finished board stays on its own, all green, before the next-level card joins it.
+const SOLVED_BEAT_MS = 850;
+
 const GameBoard: React.FC = () => {
   const { levelId = '' } = useParams();
   const navigate = useNavigate();
@@ -63,6 +77,15 @@ const GameBoard: React.FC = () => {
   const completionStateRef = useRef<Record<string, boolean>>({});
   // Selected word for tap-to-place (touch-friendly alternative to drag-and-drop)
   const [selectedWordId, setSelectedWordId] = useState<string | null>(null);
+  // match_five_first_minute: chosen once per browser at boot (index.tsx).
+  const isNew = firstMinuteArm() === 'new';
+  const [coach, setCoach] = useState<Coach>(null);
+  const [donePanelOpen, setDonePanelOpen] = useState(false);
+  const boardOpenedAt = useRef(Date.now());
+  const rowsSeen = useRef<{ levelId: string; count: number }>({ levelId: '', count: 0 });
+  const donePrimaryRef = useRef<HTMLButtonElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const focusTitleNext = useRef(false);
   
   // Get the current level and hints from Redux store
   const levelIndex = useMemo(() => parseInt(levelId.split('_')[1]) - 1, [levelId]);
@@ -167,6 +190,7 @@ const GameBoard: React.FC = () => {
 
   // Load and check tutorial state
   useEffect(() => {
+    if (isNew) return;
     if (levelId.includes('level_1')) {
       if (!tutorials.mainTutorialCompleted) {
         setShowTutorial(true);
@@ -175,7 +199,7 @@ const GameBoard: React.FC = () => {
         setShowTutorial(true);
       }
     }
-  }, [levelId, sections.length, tutorials]);
+  }, [isNew, levelId, sections.length, tutorials]);
 
   // Check for all slots filled but with incorrect words
   useEffect(() => {
@@ -188,9 +212,11 @@ const GameBoard: React.FC = () => {
     });
 
     if (allSlotsFilled && hasIncorrectWord) {
-      setShowHintTutorial(true);
+      // The new arm says it on the board's line instead (coachMessage below).
+      if (isNew) dispatch(completeTutorial({ type: 'hint' }));
+      else setShowHintTutorial(true);
     }
-  }, [allSlots, level, levelId, tutorials.hintTutorialCompleted]);
+  }, [isNew, dispatch, allSlots, level, levelId, tutorials.hintTutorialCompleted]);
 
   const handleTutorialComplete = () => {
     if (sections.length === 1) {
@@ -290,6 +316,66 @@ const GameBoard: React.FC = () => {
     }
   }, [levelId, level, hints, nextLevel, setShowLevelCompleteModal]);
 
+  const levelNumber = parseInt(levelId.split('_')[1]);
+
+  // level_start in both arms: once per level per page load (utils/analytics.ts).
+  const hasLevel = Boolean(level);
+  useEffect(() => {
+    if (!hasLevel) return;
+    logMatchFiveLevelStart(levelNumber);
+    boardOpenedAt.current = Date.now();
+    setCoach(null);
+    setSelectedWordId(null);
+    if (focusTitleNext.current) {
+      focusTitleNext.current = false;
+      titleRef.current?.focus({ preventScroll: true });
+    }
+  }, [levelId, levelNumber, hasLevel]);
+
+  // New arm: a row opening is the board's news. Level 1's first row right also ends the
+  // first tutorial (the same flag the control's modal sets, so saves read the same).
+  useEffect(() => {
+    if (!isNew) return;
+    const seen = rowsSeen.current;
+    if (seen.levelId !== levelId) {
+      rowsSeen.current = { levelId, count: sections.length };
+      return;
+    }
+    if (sections.length > seen.count) {
+      setCoach({ kind: 'rows' });
+      if (!tutorials.mainTutorialCompleted) dispatch(completeTutorial({ type: 'main' }));
+    }
+    rowsSeen.current = { levelId, count: sections.length };
+  }, [isNew, dispatch, levelId, sections.length, tutorials.mainTutorialCompleted]);
+
+  // New arm: the finished board is shown on its own for a beat, then the next-level card.
+  useEffect(() => {
+    if (!isNew) return;
+    if (!showLevelCompleteModal) {
+      setDonePanelOpen(false);
+      return;
+    }
+    if (!tutorials.sectionTutorialCompleted && levelNumber === 1) {
+      dispatch(completeTutorial({ type: 'main' }));
+      dispatch(completeTutorial({ type: 'section' }));
+    }
+    const timer = window.setTimeout(() => setDonePanelOpen(true), prefersReducedMotion() ? 0 : SOLVED_BEAT_MS);
+    return () => window.clearTimeout(timer);
+  }, [isNew, dispatch, showLevelCompleteModal, levelNumber, tutorials.sectionTutorialCompleted]);
+
+  useEffect(() => {
+    if (donePanelOpen) donePrimaryRef.current?.focus({ preventScroll: true });
+  }, [donePanelOpen]);
+
+  // Both arms: the first placement of the page (first_place); the new arm's line says what happened.
+  const notePlaced = (word: Word, slotId: string) => {
+    const slot = allSlots.find(s => s.id === slotId);
+    if (!slot) return;
+    const fits = isWordAccepted(word, slot);
+    logMatchFiveFirstPlace(levelNumber, fits, Date.now() - boardOpenedAt.current);
+    if (isNew) setCoach({ kind: fits ? 'right' : 'wrong', word: word.text, heading: getHintText(slot.hintId) });
+  };
+
   // Modify the next level button handler
   const handleNextLevel = () => {
     const nextLevelNum = parseInt(levelId.split('_')[1]) + 1;
@@ -312,6 +398,8 @@ const GameBoard: React.FC = () => {
     
     setShowLevelCompleteModal(false);
     announceResume();
+    setMatchFiveLevelVia('next');
+    focusTitleNext.current = true;
     navigate(`/play/${nextLevelId}`);
   };
 
@@ -402,6 +490,7 @@ const GameBoard: React.FC = () => {
       sourceLevelId,
       sourceSectionId
     }));
+    notePlaced(word, slotId);
 
     // Check section unlocks after word placement
     checkForUnlocks();
@@ -608,6 +697,7 @@ const GameBoard: React.FC = () => {
     }));
 
     setSelectedWordId(null);
+    notePlaced(selectedWord, slotId);
     checkForUnlocks();
   };
 
@@ -650,8 +740,89 @@ const GameBoard: React.FC = () => {
 
   if (!level || sections.length === 0) return null;
 
+  // match_five_first_minute `new`: the line on the board, the rows still to come, the finished-level card.
+  const placedRight = (slot: Slot) => Boolean(slot.currentWord && isWordAccepted(slot.currentWord, slot));
+  const toGo = allSlots.filter(slot => !placedRight(slot)).length;
+  const boardFull = allSlots.every(slot => slot.currentWord);
+  const placedWords = allSlots.map(slot => slot.currentWord).filter((word): word is Word => Boolean(word));
+  const selectedText = selectedWordId
+    ? [...availableWords, ...level.inventory, ...placedWords].find(word => word.id === selectedWordId)?.text
+    : undefined;
+  const wrongStillThere = coach?.kind === 'wrong' && allSlots.some(slot =>
+    slot.currentWord?.text === coach.word && getHintText(slot.hintId) === coach.heading);
+  let coachMessage = 'Pick a word, then pick the heading it goes under.';
+  if (showLevelCompleteModal) coachMessage = '';
+  else if (selectedText) coachMessage = `Now pick the heading ${selectedText} goes under.`;
+  else if (coach?.kind === 'wrong' && wrongStillThere) coachMessage = `${coach.word} doesn't go under ${coach.heading}. Pick it again to take it back.`;
+  else if (boardFull && toGo > 0) coachMessage = "Every heading has a word, but the red ones don't fit.";
+  else if (coach?.kind === 'rows') coachMessage = 'Five new words, five new headings. A new word may need a spot you already filled.';
+  else if (coach?.kind === 'right') coachMessage = `${coach.word} goes under ${coach.heading}. ${numberWord(toGo).charAt(0).toUpperCase()}${numberWord(toGo).slice(1)} to go.`;
+  // Seen on level 1 until it is finished; after that the line is for screen readers only.
+  const coachVisible = levelNumber === 1 && !tutorials.sectionTutorialCompleted;
+  const lockedRows = level.sections.filter(section => !section.isUnlocked).length;
+  const nextRows = nextLevel ? nextLevel.sections.length : 0;
+
+  // After a keyboard placement or take-back the pressed element is gone; carry on from the tray.
+  const refocusTray = () => {
+    window.requestAnimationFrame(() => {
+      const next = document.querySelector<HTMLElement>('.available-words-container .mf-tile');
+      (next ?? titleRef.current)?.focus({ preventScroll: true });
+    });
+  };
+
+  const handlePlayAgain = () => {
+    logMatchFiveRetry(levelNumber);
+    dispatch(resetLevel({ levelId }));
+    setShowLevelCompleteModal(false);
+    announceResume();
+  };
+
+  const handleLevelSelect = () => {
+    announceResume();
+    navigate('/levels');
+  };
+
+  const donePanel = (
+    <section className="mf-done" aria-labelledby="mf-done-title">
+      <h2 id="mf-done-title" className="mf-done-title">
+        {nextLevel ? `Level ${levelNumber} done` : `All ${totalLevels} levels done`}
+      </h2>
+      <p className="mf-done-next">
+        {nextLevel ? `Level ${levelNumber + 1} has ${numberWord(nextRows)} ${nextRows === 1 ? 'row' : 'rows'} of headings.` : "That's every level."}
+      </p>
+      <div className="mf-done-actions">
+        {nextLevel && (
+          <button type="button" className="mf-btn mf-btn-primary" ref={donePrimaryRef} onClick={handleNextLevel}>
+            Play level {levelNumber + 1}
+          </button>
+        )}
+        <button type="button" className="mf-btn" ref={nextLevel ? undefined : donePrimaryRef} onClick={handlePlayAgain}>
+          Play again
+        </button>
+        <button type="button" className="mf-btn" onClick={handleLevelSelect}>
+          Level select
+        </button>
+      </div>
+      <div className="mf-done-share">
+        {canWebShare() && (
+          <button type="button" className="mf-link-btn" onClick={handleNativeShare}>Share</button>
+        )}
+        <button type="button" className="mf-link-btn" onClick={handleCopyShare}>Copy result</button>
+        {shareStatus !== 'idle' && (
+          <span className="level-complete-share-status" role="status">
+            {shareStatus === 'copied' ? 'Copied to clipboard.' : 'Copy failed. Select the text above and copy it.'}
+          </span>
+        )}
+      </div>
+      {shareStatus === 'copy_failed' && <pre className="level-complete-share-text">{shareText}</pre>}
+      <div className="level-complete-next">
+        <burger-next-cards kind={nextLevel ? 'level-complete' : 'game-complete'} game="match-five" />
+      </div>
+    </section>
+  );
+
   return (
-    <div className="game-board-container">
+    <div className={`game-board-container${isNew ? ' mf-fm' : ''}`}>
       {showTutorial && (
         <TutorialOverlay
           isVisible={showTutorial}
@@ -674,11 +845,19 @@ const GameBoard: React.FC = () => {
       <div className="game-board">
         <Row className="game-board-row">
           <Col md={12} className="game-content">
-            <div className="level-content">
-              <h1 className="level-title">Level {levelId.split('_')[1]}</h1>
-              
-              {/* Combined available words and inventory section */}
-              <div className="available-words-section"
+            <div
+              key={isNew ? levelId : undefined}
+              className={`level-content${isNew ? ' mf-enter' : ''}${isNew && showLevelCompleteModal ? ' mf-solved' : ''}`}
+            >
+              {isNew ? (
+                <h1 className="level-title" ref={titleRef} tabIndex={-1}>Level {levelNumber}</h1>
+              ) : (
+                <h1 className="level-title">Level {levelId.split('_')[1]}</h1>
+              )}
+
+              {isNew && donePanelOpen ? donePanel : (
+              /* Combined available words and inventory section */
+              <div className={`available-words-section${isNew && coachVisible && !selectedWordId && placedWords.length === 0 ? ' mf-cue' : ''}`}
                 onDragOver={handleInventoryDragOver}
                 onDragLeave={(e) => {
                   const section = e.currentTarget;
@@ -712,6 +891,7 @@ const GameBoard: React.FC = () => {
                       key={word.id}
                       word={word.text}
                       selected={selectedWordId === word.id}
+                      keyboard={isNew}
                       onDragStart={(e) => handleDragStart(e, word)}
                       onClick={() => handleWordTap(word)}
                     />
@@ -721,21 +901,39 @@ const GameBoard: React.FC = () => {
                       key={word.id}
                       word={word.text}
                       selected={selectedWordId === word.id}
+                      keyboard={isNew}
                       onDragStart={(e) => handleDragStart(e, word)}
                       onClick={() => handleWordTap(word)}
                     />
                   ))}
                 </div>
               </div>
+              )}
+
+              {isNew && (
+                <p
+                  className={`mf-coach${coachVisible && coachMessage ? '' : ' mf-sr-only'}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {coachMessage}
+                </p>
+              )}
 
               {/* Slots grid */}
               <div className="slots-grid">
-                {allSlots.map((slot) => (
+                {allSlots.map((slot, slotIndex) => {
+                  const heading = getHintText(slot.hintId);
+                  const fits = Boolean(slot.currentWord && isWordAccepted(slot.currentWord, slot));
+                  return (
                   <div
                     key={slot.id}
                     className={`slot-card ${slot.currentWord && isWordAccepted(slot.currentWord, slot) ? 'correct' : ''}
                                ${slot.currentWord && !isWordAccepted(slot.currentWord, slot) ? 'incorrect' : ''}
                                ${selectedWordId && slot.currentWord?.id !== selectedWordId ? 'slot-tappable' : ''}`}
+                    style={isNew ? ({ '--i': slotIndex } as React.CSSProperties) : undefined}
+                    role={isNew ? 'group' : undefined}
+                    aria-label={isNew ? heading : undefined}
                     onDragOver={(e) => {
                       e.preventDefault();
                       const card = e.currentTarget;
@@ -769,17 +967,35 @@ const GameBoard: React.FC = () => {
                       }
                     }}
                   >
-                    <div className="hint-word" style={fitStyle(widestWordEm(getHintText(slot.hintId), 'heading'))}>{getHintText(slot.hintId)}</div>
+                    <div className="hint-word" style={fitStyle(widestWordEm(heading, 'heading'))} aria-hidden={isNew ? true : undefined}>{heading}</div>
                     <div className="word-container">
                       {slot.currentWord ? (
                         <WordTile
+                          key={isNew ? slot.currentWord.id : undefined}
                           word={slot.currentWord.text}
                           fit
                           selected={selectedWordId === slot.currentWord.id}
+                          keyboard={isNew}
+                          label={isNew ? `${slot.currentWord.text}, under ${heading}, ${fits ? 'fits' : "doesn't fit"}` : undefined}
                           onDragStart={(e) => handleDragStart(e, slot.currentWord!)}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleWordClick(slot.currentWord!, true);
+                            if (e.type === 'keydown') refocusTray();
+                          }}
+                        />
+                      ) : isNew ? (
+                        <div
+                          className="empty-slot-well"
+                          role="button"
+                          tabIndex={selectedWordId ? 0 : -1}
+                          aria-label={selectedText ? `Put ${selectedText} under ${heading}` : `${heading}, empty`}
+                          onKeyDown={(e) => {
+                            if (e.key !== 'Enter' && e.key !== ' ') return;
+                            e.preventDefault();
+                            if (!selectedWordId) return;
+                            handleSlotTap(slot.id);
+                            refocusTray();
                           }}
                         />
                       ) : (
@@ -787,84 +1003,97 @@ const GameBoard: React.FC = () => {
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
+
+              {isNew && lockedRows > 0 && (
+                <div className="mf-ghost-rows" aria-hidden="true">
+                  {Array.from({ length: lockedRows }, (_, row) => (
+                    <div key={row} className="mf-ghost-row">
+                      {row === 0 && <span>Opens when every word above fits.</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </Col>
         </Row>
 
-        <Modal show={showLevelCompleteModal} onHide={() => setShowLevelCompleteModal(false)} centered backdrop="static" keyboard={false} animation={!prefersReducedMotion()}>
-          <Modal.Header>
-            <Modal.Title>
-              {nextLevel ? 'Level Complete!' : 'Congratulations!'}
-            </Modal.Title>
-          </Modal.Header>
-          <Modal.Body>
-            <div className="level-complete-message">
-              {nextLevel ? (
-                'You\'ve completed this level!'
-              ) : (
-                'You\'ve completed all available levels!'
-              )}
-            </div>
-            <div className="level-complete-submessage">
-              {!nextLevel && 'More levels coming soon! Stay tuned for new challenges.'}
-            </div>
-            <div className="level-complete-share">
-              <pre className="level-complete-share-text">{shareText}</pre>
-              <div className="level-complete-share-buttons">
-                {canWebShare() && (
-                  <Button variant="outline-primary" size="sm" onClick={handleNativeShare}>
-                    Share
-                  </Button>
+        {!isNew && (
+          <Modal show={showLevelCompleteModal} onHide={() => setShowLevelCompleteModal(false)} centered backdrop="static" keyboard={false} animation={!prefersReducedMotion()}>
+            <Modal.Header>
+              <Modal.Title>
+                {nextLevel ? 'Level Complete!' : 'Congratulations!'}
+              </Modal.Title>
+            </Modal.Header>
+            <Modal.Body>
+              <div className="level-complete-message">
+                {nextLevel ? (
+                  'You\'ve completed this level!'
+                ) : (
+                  'You\'ve completed all available levels!'
                 )}
-                <Button variant="outline-primary" size="sm" onClick={handleCopyShare}>
-                  Copy result
-                </Button>
               </div>
-              {shareStatus !== 'idle' && (
-                <div className="level-complete-share-status" role="status">
-                  {shareStatus === 'copied' ? 'Copied to clipboard.' : 'Copy failed. Select the text above and copy it.'}
+              <div className="level-complete-submessage">
+                {!nextLevel && 'More levels coming soon! Stay tuned for new challenges.'}
+              </div>
+              <div className="level-complete-share">
+                <pre className="level-complete-share-text">{shareText}</pre>
+                <div className="level-complete-share-buttons">
+                  {canWebShare() && (
+                    <Button variant="outline-primary" size="sm" onClick={handleNativeShare}>
+                      Share
+                    </Button>
+                  )}
+                  <Button variant="outline-primary" size="sm" onClick={handleCopyShare}>
+                    Copy result
+                  </Button>
                 </div>
-              )}
-            </div>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button 
-              variant="secondary" 
-              onClick={() => {
-                logMatchFiveRetry(parseInt(levelId.split('_')[1]));
-                dispatch(resetLevel({ levelId }));
-                setShowLevelCompleteModal(false);
-                announceResume();
-              }}
-            >
-              Play Again
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                announceResume();
-                navigate('/levels');
-              }}
-            >
-              Level Select
-            </Button>
-            {nextLevel && (
+                {shareStatus !== 'idle' && (
+                  <div className="level-complete-share-status" role="status">
+                    {shareStatus === 'copied' ? 'Copied to clipboard.' : 'Copy failed. Select the text above and copy it.'}
+                  </div>
+                )}
+              </div>
+            </Modal.Body>
+            <Modal.Footer>
               <Button 
-                variant="primary" 
-                onClick={handleNextLevel}
+                variant="secondary" 
+                onClick={() => {
+                  logMatchFiveRetry(parseInt(levelId.split('_')[1]));
+                  dispatch(resetLevel({ levelId }));
+                  setShowLevelCompleteModal(false);
+                  announceResume();
+                }}
               >
-                Next Level
+                Play Again
               </Button>
-            )}
-          </Modal.Footer>
-          {/* burgerfun.ca's "Next up" row, after every control above. Empty and
-              zero-size until the site's runtime fills it; inert elsewhere. */}
-          <div className="level-complete-next">
-            <burger-next-cards kind={nextLevel ? 'level-complete' : 'game-complete'} game="match-five" />
-          </div>
-        </Modal>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  announceResume();
+                  navigate('/levels');
+                }}
+              >
+                Level Select
+              </Button>
+              {nextLevel && (
+                <Button 
+                  variant="primary" 
+                  onClick={handleNextLevel}
+                >
+                  Next Level
+                </Button>
+              )}
+            </Modal.Footer>
+            {/* burgerfun.ca's "Next up" row, after every control above. Empty and
+                zero-size until the site's runtime fills it; inert elsewhere. */}
+            <div className="level-complete-next">
+              <burger-next-cards kind={nextLevel ? 'level-complete' : 'game-complete'} game="match-five" />
+            </div>
+          </Modal>
+        )}
       </div>
     </div>
   );

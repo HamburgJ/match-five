@@ -131,6 +131,37 @@ export const logMatchFiveLevelSolved = (level: number, isFinalLevel: boolean) =>
   }
 };
 
+// The first minute, in both arms of match_five_first_minute (2026-12-04, burgerfun LEDGER L86).
+// level_start: a level's board shown, once per level per page load. `via` is how the player got
+// there: play (Play Now), next (the finished level's next button), select (Level Select) or link
+// (anything else: a deep link, Back, a reload). Reaching level 2 is level_start with level 2.
+const levelsStarted = new Set<number>();
+let levelVia: 'play' | 'next' | 'select' = 'play';
+let levelViaSet = false;
+
+export const setMatchFiveLevelVia = (via: 'play' | 'next' | 'select') => {
+  levelVia = via;
+  levelViaSet = true;
+};
+
+export const logMatchFiveLevelStart = (level: number) => {
+  if (!Number.isFinite(level) || levelsStarted.has(level)) return;
+  levelsStarted.add(level);
+  const via = levelViaSet ? levelVia : 'link';
+  levelViaSet = false;
+  logStandardEvent('level_start', { level, via });
+};
+
+// first_place: the first word put under a heading in a page load. `correct` is 1 when it fits.
+// `ms` is the time from the board opening to that placement.
+let firstPlaced = false;
+
+export const logMatchFiveFirstPlace = (level: number, correct: boolean, ms: number) => {
+  if (firstPlaced) return;
+  firstPlaced = true;
+  logStandardEvent('first_place', { level, correct: correct ? 1 : 0, ms: Math.max(0, Math.round(ms)) });
+};
+
 export const logMatchFiveRetry = (level: number) => {
   logStandardEvent('retry', { level });
 };
