@@ -5,6 +5,7 @@ import { Card, Container } from 'react-bootstrap';
 import { RootState } from '../store/store';
 import { FaLock, FaCheck, FaChevronRight } from 'react-icons/fa';
 import { DEVELOPER_MODE } from '../constants/storage';
+import { setMatchFiveLevelVia } from '../utils/analytics';
 
 const LevelSelector: React.FC = () => {
   const navigate = useNavigate();
@@ -50,7 +51,11 @@ const LevelSelector: React.FC = () => {
           return (
             <Card 
               key={levelId}
-              onClick={() => isLevelUnlocked && navigate(`/play/${levelId}`)}
+              onClick={() => {
+                if (!isLevelUnlocked) return;
+                setMatchFiveLevelVia('select');
+                navigate(`/play/${levelId}`);
+              }}
               className={`level-select-card ${isComplete ? 'completed' : ''} ${!isLevelUnlocked ? 'locked' : ''}`}
             >
               <Card.Body>

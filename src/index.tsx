@@ -4,9 +4,13 @@ import './index.css';
 import App from './App';
 import reportWebVitals from './reportWebVitals';
 import { initGA } from './utils/analytics';
+import { firstMinuteArm } from './utils/variant';
 import { Provider } from 'react-redux';
 import { PersistGate } from 'redux-persist/integration/react';
 import { store, persistor } from './store/store';
+
+// The split first, so every event from this page carries its arm.
+firstMinuteArm();
 
 // Initialize Google Analytics
 initGA();

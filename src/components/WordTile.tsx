@@ -15,7 +15,11 @@ interface WordTileProps {
   /** Shrink to fit a narrow slot column instead of breaking the word (utils/fitText.ts). */
   fit?: boolean;
   onDragStart?: (e: React.DragEvent<HTMLDivElement>) => void;
-  onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  onClick?: (e: React.MouseEvent<HTMLDivElement> | React.KeyboardEvent<HTMLDivElement>) => void;
+  /** match_five_first_minute `new`: a focusable button (Enter or Space presses it). */
+  keyboard?: boolean;
+  /** Screen-reader name when the visible word is not enough (a placed word). */
+  label?: string;
 }
 
 const WordTile: React.FC<WordTileProps> = ({
@@ -25,7 +29,9 @@ const WordTile: React.FC<WordTileProps> = ({
   selected = false,
   fit = false,
   onDragStart,
-  onClick
+  onClick,
+  keyboard = false,
+  label
 }) => {
   const [isDragging, setIsDragging] = useState(false);
 
@@ -46,6 +52,17 @@ const WordTile: React.FC<WordTileProps> = ({
     selected ? 'selected' : '',
   ].filter(Boolean).join(' ');
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (onClick) onClick(e);
+  };
+
+  const buttonProps = keyboard && !disableHover
+    ? { role: 'button', tabIndex: 0, 'aria-pressed': selected, 'aria-label': label, onKeyDown: handleKeyDown }
+    : {};
+
   return (
     <div
       className={classes}
@@ -54,6 +71,7 @@ const WordTile: React.FC<WordTileProps> = ({
       onDragEnd={disableHover ? undefined : handleDragEnd}
       onClick={onClick}
       style={fit ? fitStyle(emWidth(word, 'word')) : undefined}
+      {...buttonProps}
     >
       {word}
     </div>
